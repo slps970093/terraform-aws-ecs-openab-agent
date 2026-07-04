@@ -1,0 +1,164 @@
+# =============================================================================
+# OpenAB Multi-Bot ECS Fargate Spot — Example Configuration
+# =============================================================================
+
+namespace = "myorg"
+stage     = "prod"
+name      = "openab"
+region    = "us-east-1"
+
+# Networking (your existing VPC)
+vpc_id           = "vpc-0123456789abcdef0"
+subnet_ids       = ["subnet-aaaa1111", "subnet-bbbb2222"]
+assign_public_ip = true
+
+# Tags
+tags = {
+  Project   = "openab"
+  ManagedBy = "terraform"
+}
+
+# =============================================================================
+# Bots
+#
+# environment = plain text env vars (visible in task definition)
+# secrets     = sensitive values → SSM Parameter Store SecureString (encrypted, free)
+#               injected at task launch, never visible in task def or plan output
+# =============================================================================
+
+bots = {
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Bot 1: Kiro agent on Discord
+  # ─────────────────────────────────────────────────────────────────────────────
+  kiro-bot = {
+    environment = {
+      OPENAB_AGENT_TYPE        = "kiro"
+      OPENAB_ALLOWED_CHANNELS  = "111111111111111111,222222222222222222"
+      OPENAB_MAX_SESSIONS      = "10"
+      OPENAB_SESSION_TTL_HOURS = "24"
+    }
+
+    secrets = {
+      DISCORD_BOT_TOKEN = "your-kiro-discord-token"
+    }
+
+    # config.toml — supports ${ENV_VAR} expansion (secrets are available as env vars)
+    config_toml = <<-TOML
+      [discord]
+      bot_token = "$${DISCORD_BOT_TOKEN}"
+      allowed_channels = ["111111111111111111", "222222222222222222"]
+
+      [agent]
+      command = "kiro-cli"
+      args = ["acp", "--trust-all-tools"]
+      working_dir = "/home/agent"
+
+      [pool]
+      max_sessions = 10
+      session_ttl_hours = 24
+
+      [reactions]
+      enabled = true
+      remove_after_reply = false
+    TOML
+  }
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Bot 2: Claude agent on Slack + Datadog sidecar
+  # ─────────────────────────────────────────────────────────────────────────────
+  claude-slack = {
+    openab_image = "ghcr.io/openabdev/openab:claude"
+    task_cpu     = 1024
+    task_memory  = 2048
+
+    environment = {
+      OPENAB_AGENT_TYPE = "claude"
+    }
+
+    secrets = {
+      SLACK_BOT_TOKEN   = "xoxb-your-slack-bot-token"
+      SLACK_APP_TOKEN   = "xapp-your-slack-app-token"
+      ANTHROPIC_API_KEY = "sk-ant-..."
+    }
+
+    config_toml = <<-TOML
+      [slack]
+      bot_token = "$${SLACK_BOT_TOKEN}"
+      app_token = "$${SLACK_APP_TOKEN}"
+      allowed_channels = ["C0123456789"]
+
+      [agent]
+      command = "claude-agent-acp"
+      args = []
+      working_dir = "/home/node"
+      env = { ANTHROPIC_API_KEY = "$${ANTHROPIC_API_KEY}" }
+
+      [pool]
+      max_sessions = 5
+      session_ttl_hours = 12
+
+      [reactions]
+      enabled = true
+    TOML
+
+    sidecar_containers = [
+      {
+        name        = "datadog-agent"
+        image       = "public.ecr.aws/datadog/agent:latest"
+        cpu         = 128
+        memory      = 256
+        port        = 8125
+        essential   = false
+        environment = { DD_SITE = "datadoghq.com" }
+        command     = []
+      }
+    ]
+  }
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Bot 3: Gemini agent on Discord (minimal)
+  # ─────────────────────────────────────────────────────────────────────────────
+  gemini-bot = {
+    environment = {
+      OPENAB_AGENT_TYPE       = "gemini"
+      OPENAB_ALLOWED_CHANNELS = "444444444444444444"
+    }
+
+    secrets = {
+      DISCORD_BOT_TOKEN = "your-gemini-discord-token"
+      GOOGLE_API_KEY    = "your-google-api-key"
+    }
+  }
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Bot 4: Codex on Telegram (gateway sidecar)
+  # ─────────────────────────────────────────────────────────────────────────────
+  codex-telegram = {
+    openab_image = "ghcr.io/openabdev/openab:codex"
+
+    environment = {
+      OPENAB_AGENT_TYPE   = "codex"
+      OPENAB_MAX_SESSIONS = "3"
+    }
+
+    secrets = {
+      OPENAI_API_KEY = "sk-..."
+    }
+
+    sidecar_containers = [
+      {
+        name      = "gateway"
+        image     = "ghcr.io/openabdev/openab-gateway:latest"
+        cpu       = 64
+        memory    = 128
+        port      = 8080
+        essential = true
+        environment = {
+          GATEWAY_PLATFORM   = "telegram"
+          GATEWAY_OPENAB_URL = "ws://localhost:3000"
+        }
+        command = []
+      }
+    ]
+  }
+}
